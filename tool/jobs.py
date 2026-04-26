@@ -22,6 +22,32 @@ from tool.utils import REPO_ROOT, newest_file
 
 JOBS_DIR = REPO_ROOT / "output" / "tool" / "jobs"
 
+# 写入磁盘与 job 元数据、API 返回时使用的占位符（真实密钥仅用于子进程 argv）
+_REDACTED = "<redacted>"
+
+
+def _redact_command_for_storage(cmd: List[str]) -> List[str]:
+    """复制 argv 列表，将 --api-key 后的值替换为占位符，避免落盘或经 API 泄露。"""
+    if not cmd:
+        return []
+    out: List[str] = []
+    i = 0
+    n = len(cmd)
+    while i < n:
+        a = cmd[i]
+        if a == "--api-key":
+            out.append(a)
+            if i + 1 < n:
+                out.append(_REDACTED)
+                i += 2
+            else:
+                out.append(_REDACTED)
+                i += 1
+        else:
+            out.append(a)
+            i += 1
+    return out
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -76,12 +102,15 @@ class JobManager:
         job_id = uuid.uuid4().hex[:16]
         log_path = JOBS_DIR / f"{job_id}.log"
         meta_path = JOBS_DIR / f"{job_id}.json"
+        # 子进程使用完整 command；元数据/日志/内存 job 中不含真实 api key
+        command_for_subprocess: List[str] = list(command)
+        redacted_cmd = _redact_command_for_storage(command_for_subprocess)
 
         job: Dict[str, Any] = {
             "job_id": job_id,
             "type": job_type,
             "status": "pending",
-            "command": command,
+            "command": redacted_cmd,
             "started_at": _utc_now_iso(),
             "ended_at": None,
             "returncode": None,
@@ -110,7 +139,7 @@ class JobManager:
             try:
                 with open(log_path, "wb") as logf:
                     proc = subprocess.Popen(
-                        command,
+                        command_for_subprocess,
                         cwd=str(REPO_ROOT),
                         env=merged_env,
                         stdout=subprocess.PIPE,
@@ -122,7 +151,10 @@ class JobManager:
                         self._procs[job_id] = proc
                     job["status"] = "running"
                     self._write_meta(job_id, job)
-                    head = f"[tool] job {job_id} started\n{json.dumps(command, ensure_ascii=False)}\n"
+                    head = (
+                        f"[tool] job {job_id} started\n"
+                        f"{json.dumps(redacted_cmd, ensure_ascii=False)}\n"
+                    )
                     logf.write(head.encode("utf-8", errors="replace"))
                     logf.flush()
                     assert proc.stdout is not None
