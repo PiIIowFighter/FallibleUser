@@ -1,0 +1,25 @@
+# 运行产物：常含本机绝对路径、命令行参数中的 API Key、对话全文等，勿提交
+output/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+
+# 环境变量与本地配置
+.env
+.env.*
+!.env.example
+unclear_presets.json
+
+# 编辑器与系统
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

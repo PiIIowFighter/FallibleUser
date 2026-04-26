@@ -1,0 +1,561 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FallibleUser：在 FallibleUser 根目录下自包含运行 ReqElicitGym + 消融 Interviewer，
+并对相关轮次按配置注入 TrueSim2 风格「不清晰」用户回答。
+
+配置（**推荐：在本机终端里配置「当前会话」环境变量**，与 TrueSim2 相同名）:
+  解析优先级:  命令行参数  >  **当前终端已设置的环境变量**  >  本文件下方默认值
+
+  终端里常用（与 TrueSim2/run_unclear_rewrites 一致）:
+    TRUESIM_API_KEY, TRUESIM_BASE_URL, TRUESIM_MODEL
+    TRUESIM_TEMPERATURE, TRUESIM_MAX_TOKENS, TRUESIM_TIMEOUT
+  API Key 还可: OPENAI_API_KEY
+
+  Windows PowerShell 示例（仅影响本窗口，不写注册表）:
+    $env:TRUESIM_API_KEY = "sk-..."
+    $env:TRUESIM_BASE_URL = "https://api.chatanywhere.tech/v1"
+    $env:TRUESIM_MODEL = "gpt-5.2"
+    python run_FallibleUser.python --mode test
+
+  bash / zsh:
+    export TRUESIM_API_KEY=sk-...
+    python run_FallibleUser.python
+
+模式 --mode（与 TrueSim2 的 batch 子集一致）:
+  test  : 仅第 1 条任务
+  top3  : 前 3 条
+  top10 : 前 10 条
+  sample: 随机 min(sample_n, N) 条，默认 sample_n=20
+  full  : 全部任务
+
+概率机制（与 ReqElicitGym/config.py 中 UNCLEAR_PRESETS 一致，可用 CLI 覆盖）:
+  仅当 judge 判定本步与隐式需求相关 is_relevant_to_implied_requirements 为真时进入随机。
+  ① 用当前档位 unclear_error_level 的 p_trigger 做一次 [0,1) 均匀抽样：若 roll >= p_trigger
+    则本步不注入，用户回复保持「清晰版」。
+  ② 若 roll < p_trigger，再按本档的权重 (w1,w2,w3) 对三类错误做「归一化后的加权随机」
+    选一种：slot_omission / specificity_reduction / referential_ambiguity。
+  ③ 用该错误类型 + unclear_general + supplement 调用户模型，得到「不清晰版」给 interviewer。
+  low / medium / high 三档各自有不同的 p_trigger 与 (w1,w2,w3)；
+  可用 --unclear-p-trigger 与 --unclear-weights 覆盖当前档。
+
+启动:  终端里设好 TRUESIM_* 后执行；未设时才会用文件里的默认值
+  python run_FallibleUser.python
+  python run_FallibleUser.python --mode top3 --unclear-error-level high
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import sys
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+# ============== 文件内默认（当「当前终端未设置」对应 TRUESIM_* 时回退到此处） ==============
+# 与 TrueSim2 脚本顶部常量同含义；优先请在终端中配置 $env:TRUESIM_*（PowerShell）或 export
+API_KEY: str = ""
+BASE_URL: str = "https://api.chatanywhere.tech/v1"
+MODEL_NAME: str = "gpt-5.1"
+INTERVIEWER_TEMPERATURE: float = 0.0
+JUDGE_TEMPERATURE: float = 0.0
+USER_TEMPERATURE: float = 0.0
+MAX_TOKENS: int = 1024
+API_TIMEOUT: float = 120.0
+# =================================================================
+
+_REPO_ROOT = Path(__file__).resolve().parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
+def _configure_stdio_utf8() -> None:
+    """非 TTY（管道/重定向）时 Windows 仍可能用系统代码页编码 print，与 UTF-8 日志查看器不一致。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+
+
+_configure_stdio_utf8()
+
+
+def _resolve_api_key(cli: str | None) -> str:
+    """命令行 > 当前终端 TRUESIM_API_KEY / OPENAI_API_KEY > 本文件 API_KEY"""
+    s = (cli or "").strip()
+    if s:
+        return s
+    return (
+        (os.environ.get("TRUESIM_API_KEY", "") or "").strip()
+        or (os.environ.get("OPENAI_API_KEY", "") or "").strip()
+        or API_KEY.strip()
+    )
+
+
+def _resolve_base_url(cli: str | None) -> str:
+    """命令行 > 当前终端 TRUESIM_BASE_URL > 本文件 BASE_URL"""
+    if cli is not None and str(cli).strip():
+        return str(cli).strip()
+    e = (os.environ.get("TRUESIM_BASE_URL", "") or "").strip()
+    if e:
+        return e
+    return (BASE_URL or "").strip() or "https://api.chatanywhere.tech/v1"
+
+
+def _resolve_default_model(cli: str | None) -> str:
+    """命令行 > 当前终端 TRUESIM_MODEL > 本文件 MODEL_NAME"""
+    if cli is not None and str(cli).strip():
+        return str(cli).strip()
+    e = (os.environ.get("TRUESIM_MODEL", "") or "").strip()
+    if e:
+        return e
+    return (MODEL_NAME or "").strip()
+
+
+def _env_float(name: str, file_fallback: float) -> float:
+    """当前终端环境变量 name 有值则优先，否则用文件默认值。"""
+    ev = (os.environ.get(name, "") or "").strip()
+    if ev:
+        return float(ev)
+    return file_fallback
+
+
+def _env_int(name: str, file_fallback: int) -> int:
+    ev = (os.environ.get(name, "") or "").strip()
+    if ev:
+        return int(ev)
+    return file_fallback
+
+
+def select_samples_by_application_type(all_tasks, samples_per_type=1, seed=None):
+    if seed is not None:
+        random.seed(seed)
+    tasks_by_type = defaultdict(list)
+    for task in all_tasks:
+        app_type = task.get("application_type", "Unknown")
+        tasks_by_type[app_type].append(task)
+    selected_tasks = []
+    for _app_type, tasks in tasks_by_type.items():
+        num_available = len(tasks)
+        if num_available >= samples_per_type:
+            selected = random.sample(tasks, samples_per_type)
+            selected_tasks.extend(selected)
+        else:
+            selected_tasks.extend(tasks)
+    return selected_tasks
+
+
+def _parse_unclear_weights(s: str | None) -> tuple[float | None, float | None, float | None]:
+    if not s or not str(s).strip():
+        return None, None, None
+    parts = [float(x.strip()) for x in str(s).split(",")]
+    if len(parts) != 3:
+        raise ValueError("--unclear-weights 需要恰好三个用逗号分隔的数，如 0.34,0.33,0.33")
+    return parts[0], parts[1], parts[2]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="FallibleUser / ReqElicitGym 消融 + 不清晰用户注入",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--exp",
+        type=str,
+        choices=["dfs", "dfs_init", "dfs_init_gate", "dfs_init_ctx", "dfs_init_ctx_gate"],
+        default="dfs_init_ctx_gate",
+        help="消融组合",
+    )
+    parser.add_argument("--tree-path", type=str, default=None, help="需求树 JSON 路径")
+    parser.add_argument(
+        "--mode",
+        choices=["top3", "top10", "sample", "full", "test"],
+        default="test",
+        help="任务子集：test=第1条, top3=前3, top10=前10, sample=随机, full=全部（同 TrueSim2 语义）",
+    )
+    parser.add_argument("--sample-n", type=int, default=None, help="sample 模式抽样数，默认 20")
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="最优先；否则读当前终端 TRUESIM_MODEL，再文件内 MODEL_NAME",
+    )
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help="最优先；未传则用文件内 INTERVIEWER_TEMPERATURE",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help="最优先；否则读终端 TRUESIM_TIMEOUT，再文件内 API_TIMEOUT",
+    )
+    parser.add_argument(
+        "--api-key",
+        type=str,
+        default="",
+        help="最优先；否则读当前终端 TRUESIM_API_KEY/OPENAI_API_KEY，再文件内 API_KEY",
+    )
+    parser.add_argument(
+        "--base-url",
+        type=str,
+        default=None,
+        help="最优先；否则读当前终端 TRUESIM_BASE_URL，再文件内 BASE_URL",
+    )
+    parser.add_argument(
+        "--judge-model",
+        type=str,
+        default=None,
+        help="Judge 模型，默认与 --model 解析结果相同",
+    )
+    parser.add_argument(
+        "--user-model",
+        type=str,
+        default=None,
+        help="User 模拟器+不清晰改写模型，默认与 --model 解析结果相同",
+    )
+    parser.add_argument(
+        "--judge-temperature",
+        type=float,
+        default=None,
+        help="最优先；未传则用文件内 JUDGE_TEMPERATURE",
+    )
+    parser.add_argument(
+        "--user-temperature",
+        type=float,
+        default=None,
+        help="最优先；否则读终端 TRUESIM_TEMPERATURE，再文件内 USER_TEMPERATURE",
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        help="最优先；否则读终端 TRUESIM_MAX_TOKENS，再文件内 MAX_TOKENS",
+    )
+    parser.add_argument("--output-conversation-dir", type=str, default=None, help="对话输出目录")
+    parser.add_argument("--output-metrics-dir", type=str, default=None, help="指标输出目录")
+    parser.add_argument("--data-path", type=str, default=None, help="任务数据 JSON，默认 FallibleUser/data/test.json")
+    parser.add_argument("--max-steps", type=int, default=None, help="最大步数")
+    parser.add_argument("--max-turns-per-category-no-gate", type=int, default=None)
+    parser.add_argument("--cat-check-threshold", type=int, default=None)
+    parser.add_argument("--followup-threshold", type=int, default=None)
+    parser.add_argument("--tree-percentage", type=float, default=None)
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="环境随机种子（含不清晰 p_trigger/类型抽样；默认 42 固定可复现）",
+    )
+    parser.add_argument("--verbose", action="store_true", help="详细输出")
+    parser.add_argument("--no-verbose", action="store_true", help="关闭详细输出")
+
+    parser.add_argument(
+        "--unclear-error-level",
+        choices=["low", "medium", "high"],
+        default="medium",
+        help="不清晰注入档位（主触发概率 + 三类错误权重预设）",
+    )
+    parser.add_argument(
+        "--no-unclear-injection",
+        action="store_true",
+        help="关闭不清晰改写，仅清晰用户模拟",
+    )
+    parser.add_argument(
+        "--unclear-p-trigger",
+        type=float,
+        default=None,
+        help="覆盖当前档位的 master 触发概率 [0,1]",
+    )
+    parser.add_argument(
+        "--unclear-weights",
+        type=str,
+        default=None,
+        help="覆盖三类错误权重，逗号分隔，顺序: slot_omission, specificity_reduction, referential_ambiguity",
+    )
+    parser.add_argument(
+        "--unclear-prompt-dir",
+        type=str,
+        default=None,
+        help="含 unclear_general.txt 与 supplement 的目录；默认 FallibleUser/prompt/unclear",
+    )
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+
+    # 与 TrueSim2 相同：终端里若已 export / $env: 则优先生效
+    user_temp_base = _env_float("TRUESIM_TEMPERATURE", USER_TEMPERATURE)
+    timeout_base = _env_float("TRUESIM_TIMEOUT", API_TIMEOUT)
+    max_tokens_base = _env_int("TRUESIM_MAX_TOKENS", MAX_TOKENS)
+
+    DEFAULTS = {
+        "tree_path": str(_REPO_ROOT / "output" / "save_tree" / "Typo_Tree.json"),
+        "sample_n": 20,
+        "temperature": INTERVIEWER_TEMPERATURE,
+        "output_conversation_dir": str(_REPO_ROOT / "output" / "conversation"),
+        "output_metrics_dir": str(_REPO_ROOT / "output" / "metrics"),
+        "data_path": str(_REPO_ROOT / "data" / "test.json"),
+        "max_steps": 20,
+        "max_turns_per_category_no_gate": 3,
+        "cat_check_threshold": 2,
+        "followup_threshold": 2,
+        "tree_percentage": 100.0,
+        "judge_temperature": JUDGE_TEMPERATURE,
+        "user_temperature": user_temp_base,
+        "max_tokens": max_tokens_base,
+        "timeout": timeout_base,
+        "verbose": True,
+    }
+
+    exp_name = args.exp
+    use_initial_priority = exp_name not in ("dfs",)
+    use_context_priority = exp_name in ("dfs_init_ctx", "dfs_init_ctx_gate")
+    use_category_gating = exp_name in ("dfs_init_gate", "dfs_init_ctx_gate")
+
+    api_key = _resolve_api_key(args.api_key)
+    base_url = _resolve_base_url(args.base_url)
+    default_model = _resolve_default_model(args.model)
+    if not default_model:
+        print(
+            "错误: 请指定模型：命令行 --model，或在本终端设置 $env:TRUESIM_MODEL（PowerShell）/"
+            "export TRUESIM_MODEL，或在本文件填写 MODEL_NAME"
+        )
+        sys.exit(1)
+
+    model = default_model
+    judge_model = (args.judge_model or "").strip() or model
+    user_model = (args.user_model or "").strip() or model
+
+    tree_path = args.tree_path or DEFAULTS["tree_path"]
+    mode = args.mode
+    sample_n = args.sample_n if args.sample_n is not None else DEFAULTS["sample_n"]
+    temperature = args.temperature if args.temperature is not None else DEFAULTS["temperature"]
+    timeout = args.timeout if args.timeout is not None else DEFAULTS["timeout"]
+    max_tokens = args.max_tokens if args.max_tokens is not None else DEFAULTS["max_tokens"]
+    judge_temperature = (
+        args.judge_temperature
+        if args.judge_temperature is not None
+        else DEFAULTS["judge_temperature"]
+    )
+    user_temperature = (
+        args.user_temperature
+        if args.user_temperature is not None
+        else DEFAULTS["user_temperature"]
+    )
+    conversation_dir = args.output_conversation_dir or DEFAULTS["output_conversation_dir"]
+    metrics_dir = args.output_metrics_dir or DEFAULTS["output_metrics_dir"]
+    data_path = args.data_path or DEFAULTS["data_path"]
+    max_steps = args.max_steps if args.max_steps is not None else DEFAULTS["max_steps"]
+    max_turns_per_category_no_gate = (
+        args.max_turns_per_category_no_gate
+        if args.max_turns_per_category_no_gate is not None
+        else DEFAULTS["max_turns_per_category_no_gate"]
+    )
+    cat_check_threshold = (
+        args.cat_check_threshold if args.cat_check_threshold is not None else DEFAULTS["cat_check_threshold"]
+    )
+    followup_threshold = (
+        args.followup_threshold if args.followup_threshold is not None else DEFAULTS["followup_threshold"]
+    )
+    tree_percentage = args.tree_percentage if args.tree_percentage is not None else DEFAULTS["tree_percentage"]
+    verbose = DEFAULTS["verbose"] if not args.no_verbose else (args.verbose or False)
+
+    w1, w2, w3 = _parse_unclear_weights(args.unclear_weights)
+    if args.unclear_prompt_dir:
+        unclear_prompt_resolved = args.unclear_prompt_dir
+        if not os.path.isabs(unclear_prompt_resolved):
+            unclear_prompt_resolved = str(_REPO_ROOT / unclear_prompt_resolved)
+    else:
+        unclear_prompt_resolved = str(_REPO_ROOT / "prompt" / "unclear")
+
+    if not api_key:
+        print(
+            "错误: 请在本终端设置 TRUESIM_API_KEY（或 OPENAI_API_KEY），或使用 --api-key，"
+            "或在文件默认区填写 API_KEY"
+        )
+        sys.exit(1)
+
+    if not os.path.isabs(tree_path):
+        tree_path = str(_REPO_ROOT / tree_path)
+    if not os.path.exists(tree_path):
+        candidate = _REPO_ROOT / "output" / "save_tree" / "LLMTree.auto-p.json"
+        if candidate.exists():
+            tree_path = str(candidate)
+        else:
+            print(f"错误: 找不到树文件 {tree_path}")
+            sys.exit(1)
+
+    if not os.path.exists(data_path):
+        print(f"错误: 找不到数据文件 {data_path}")
+        sys.exit(1)
+
+    with open(data_path, "r", encoding="utf-8") as f:
+        all_tasks = json.load(f)
+    total_tasks_in_file = len(all_tasks)
+
+    if mode == "test":
+        selected_tasks = all_tasks[:1]
+        print(f"测试模式: test, 从 {total_tasks_in_file} 条任务中只运行第 1 条")
+    elif mode == "top3":
+        selected_tasks = all_tasks[:3]
+        print(f"测试模式: top3, 从 {total_tasks_in_file} 条任务中取前 3 条")
+    elif mode == "top10":
+        selected_tasks = all_tasks[:10]
+        print(f"测试模式: top10, 从 {total_tasks_in_file} 条任务中取前 10 条")
+    elif mode == "full":
+        selected_tasks = all_tasks
+        print(f"测试模式: full, 使用全部 {total_tasks_in_file} 条任务")
+    else:
+        rng = random.Random(args.seed)
+        selected_tasks = rng.sample(all_tasks, min(sample_n, len(all_tasks)))
+        print(f"测试模式: sample, 原始 {total_tasks_in_file} 条, 抽样后 {len(selected_tasks)} 条 (seed={args.seed})")
+
+    data_dir = Path(data_path).parent
+    unclear_level = args.unclear_error_level
+    temp_name = f"test_fallible_{mode}_{exp_name}_{unclear_level}.json"
+    temp_data_path = data_dir / temp_name
+    with open(temp_data_path, "w", encoding="utf-8") as f:
+        json.dump(selected_tasks, f, ensure_ascii=False, indent=2)
+
+    os.makedirs(conversation_dir, exist_ok=True)
+    os.makedirs(metrics_dir, exist_ok=True)
+    time_suffix = datetime.now().strftime("%Y%m%d_%H%M%S")
+    evaluation_result_path = str(
+        Path(metrics_dir) / f"fallible_{model}_{exp_name}_{unclear_level}_{time_suffix}.json"
+    )
+    conversation_result_path = str(
+        Path(conversation_dir) / f"fallible_{model}_{exp_name}_{unclear_level}_{time_suffix}.json"
+    )
+
+    if api_key:
+        os.environ["OPENAI_API_KEY"] = api_key
+    if base_url:
+        os.environ["OPENAI_BASE_URL"] = base_url
+
+    from ReqElicitGym.config import ReqElicitGymConfig
+    from ReqElicitGym.env import ReqElicitGym
+    from TypoAgent.retriever import AblationInterviewer
+
+    config = ReqElicitGymConfig(
+        data_path=str(temp_data_path),
+        judge_api_key=api_key,
+        judge_base_url=base_url,
+        judge_model_name=judge_model,
+        judge_temperature=judge_temperature,
+        judge_max_tokens=max_tokens,
+        judge_timeout=timeout,
+        user_api_key=api_key,
+        user_base_url=base_url,
+        user_model_name=user_model,
+        user_temperature=user_temperature,
+        user_max_tokens=max_tokens,
+        user_timeout=timeout,
+        user_answer_quality="high",
+        max_steps=max_steps,
+        verbose=verbose,
+        evaluation_result_path=evaluation_result_path,
+        conversation_result_path=conversation_result_path,
+        project_root=None,
+        unclear_prompt_dir=unclear_prompt_resolved,
+        unclear_injection_enabled=not args.no_unclear_injection,
+        unclear_error_level=args.unclear_error_level,
+        unclear_p_trigger=args.unclear_p_trigger,
+        unclear_w_slot=w1,
+        unclear_w_spec=w2,
+        unclear_w_ref=w3,
+        seed=args.seed,
+    )
+
+    config.validate()
+
+    print("=" * 60)
+    print("FallibleUser 配置")
+    print("=" * 60)
+    print(f"  消融组合: {exp_name}")
+    print(f"    初始优先度: {use_initial_priority}")
+    print(f"    上下文优先度: {use_context_priority}")
+    print(f"    大类门控: {use_category_gating}")
+    print(f"    大类确认阈值: cat_check={cat_check_threshold}, followup={followup_threshold}")
+    print(f"  数据文件: {temp_data_path}")
+    print(f"  树路径: {tree_path}")
+    print(f"  模式: {mode} (任务数: {len(selected_tasks)})")
+    _ms_disp = "不限制 (unlimited)" if max_steps == -1 else str(max_steps)
+    print(f"  max_steps: {_ms_disp}")
+    print(f"  base_url: {base_url}")
+    print(f"  Interviewer: {model}  temp={temperature}")
+    print(f"  Judge: {judge_model}  temp={judge_temperature}  max_tokens={max_tokens}  timeout={timeout}")
+    print(f"  User:   {user_model}  temp={user_temperature}  max_tokens={max_tokens}  timeout={timeout}")
+    print(f"  不清晰注入: {config.unclear_injection_enabled}  level={config.unclear_error_level}")
+    print(f"  对话: {conversation_result_path}")
+    print(f"  指标: {evaluation_result_path}")
+    print("=" * 60)
+
+    env = ReqElicitGym(config)
+    env.current_task_index = 0
+
+    interviewer = AblationInterviewer(
+        api_key=api_key,
+        model_name=model,
+        temperature=temperature,
+        max_tokens=2048,
+        timeout=timeout,
+        base_url=base_url,
+        fixed_tree_path=tree_path,
+        tree_percentage=tree_percentage,
+        use_initial_priority=use_initial_priority,
+        use_context_priority=use_context_priority,
+        use_category_gating=use_category_gating,
+        max_turns_per_category_no_gate=max_turns_per_category_no_gate if not use_category_gating else None,
+        cat_check_threshold=cat_check_threshold,
+        followup_threshold=followup_threshold,
+    )
+
+    print(f"Interviewer: {interviewer}\n")
+
+    results = env.run_all_tasks(interviewer)
+
+    try:
+        env.save_evaluation_results(file_path=None, interviewer_model_name=interviewer.model_name)
+        print(f"评估结果已保存: {evaluation_result_path}")
+    except Exception as e:
+        print(f"保存评估结果失败: {e}")
+        import traceback
+
+        traceback.print_exc()
+
+    try:
+        env.save_conversation_results(file_path=None)
+        print(f"对话结果已保存: {conversation_result_path}")
+    except Exception as e:
+        print(f"保存对话结果失败: {e}")
+        import traceback
+
+        traceback.print_exc()
+
+    if temp_data_path.exists():
+        try:
+            temp_data_path.unlink()
+        except OSError:
+            pass
+
+    overall_metrics = results.get("overall_metrics", {})
+    if overall_metrics:
+        print("\n评估指标摘要:")
+        print(f"  平均获取比例: {overall_metrics.get('elicitation_ratio', 0.0):.2%}")
+        print(f"  平均 TKQR: {overall_metrics.get('tkqr', 0.0):.4f}")
+        print(f"  平均 ORA: {overall_metrics.get('ora', 0.0):.4f}")
+
+    print("\n完成.")
+    return results
+
+
+if __name__ == "__main__":
+    main()

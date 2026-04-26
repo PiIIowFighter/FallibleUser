@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FallibleUser Tool</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <h1 data-i18n="appTitle">FallibleUser Tool</h1>
+        <p class="app-subtitle" data-i18n="appSubtitle">Light research dashboard</p>
+      </div>
+      <button type="button" class="nav-btn active" data-panel="run" data-i18n="navRun">Run Evaluation</button>
+      <button type="button" class="nav-btn" data-panel="metrics" data-i18n="navMetrics">Metrics</button>
+      <button type="button" class="nav-btn" data-panel="conv" data-i18n="navConv">Conversations</button>
+      <div class="sidebar-footer">
+        <button type="button" class="settings-gear" id="openSettings" data-i18n="settings">Settings</button>
+      </div>
+    </aside>
+    <main class="main">
+      <div class="panel-stage">
+        <section class="panel active" id="panel-run">
+          <div class="run-grid">
+            <div class="run-col run-col--config scroll-y">
+              <div class="card">
+                <h2 data-i18n="cardExperiment">Data Configuration</h2>
+                <div class="dataset-upload-row row-actions row-actions--tight">
+                  <input type="file" id="f_dataset_file" accept=".json,application/json" />
+                  <button type="button" class="secondary" id="btnUploadDataset" data-i18n="upload">Upload</button>
+                </div>
+                <p class="form-error" id="datasetErr" role="alert"></p>
+                <div class="form-grid form-grid--tight form-grid--ds-sample">
+                  <div>
+                    <label data-i18n="dataset">Dataset</label>
+                    <select id="f_dataset"></select>
+                  </div>
+                  <div class="sample-row">
+                    <label data-i18n="samplePreset">Sample</label>
+                    <div class="sample-row__inputs">
+                      <select id="f_sample_mode">
+                        <option value="1">1</option>
+                        <option value="3">3</option>
+                        <option value="20" selected>20</option>
+                        <option value="all" data-i18n="sampleAll">all</option>
+                        <option value="custom" data-i18n="sampleCustom">custom</option>
+                      </select>
+                      <input type="number" id="f_samplen_custom" class="sample-custom-n hidden" min="1" step="1" value="10" />
+                    </div>
+                  </div>
+                </div>
+                <details class="run-details">
+                  <summary data-i18n="advancedRunSettings">Advanced run settings</summary>
+                  <div class="form-grid form-grid--tight details-inner">
+                    <div><label data-i18n="maxSteps">Max steps</label><input type="number" id="f_maxsteps" value="20" step="1" /></div>
+                    <p class="hint hint--tight" data-i18n="maxStepsHintUnlimited">-1 means unlimited (no truncation by turn count).</p>
+                    <div><label data-i18n="seedLabel">Seed (sampling + fallible injection)</label><input type="number" id="f_seed" value="42" step="1" title="default 42" /></div>
+                    <div>
+                      <label data-i18n="tempInterviewer">Interviewer temp</label>
+                      <input type="number" id="f_temp" step="0.1" value="0" />
+                    </div>
+                    <div>
+                      <label data-i18n="tempJudge">Judge temp</label>
+                      <input type="number" id="f_jtemp" step="0.1" value="0" />
+                    </div>
+                    <div>
+                      <label data-i18n="tempUser">User temp</label>
+                      <input type="number" id="f_utemp" step="0.1" value="0.2" />
+                    </div>
+                    <div>
+                      <label data-i18n="maxTokens">max_tokens</label>
+                      <input type="number" id="f_maxtok" value="1024" />
+                    </div>
+                    <div>
+                      <label data-i18n="timeout">timeout (s)</label>
+                      <input type="number" id="f_timeout" value="120" />
+                    </div>
+                    <p class="hint hint--tight muted" data-i18n="expModeCliHint">Experiment mode is fixed to dfs_init_ctx_gate for this GUI (CLI can override).</p>
+                  </div>
+                </details>
+              </div>
+              <div class="card">
+                <h2 data-i18n="cardFallible">Fallible User</h2>
+                <div class="toggle">
+                  <input type="checkbox" id="f_unclear_on" checked />
+                  <label for="f_unclear_on" data-i18n="unclearOn">Unclear injection</label>
+                </div>
+                <div class="form-grid form-grid--tight fallible-lvl-row">
+                  <div>
+                    <label data-i18n="unclearLevel">Level</label>
+                    <select id="f_unclear_lvl"></select>
+                  </div>
+                </div>
+                <div id="fallibleCustom" class="fallible-custom hidden">
+                  <p class="hint" data-i18n="customFallibleHint">Custom: optional p_trigger and three weights; weights must sum to 1.</p>
+                  <div class="form-grid form-grid--tight">
+                    <div><label data-i18n="presetNameLabel">Preset name</label><input type="text" id="f_custom_preset_name" data-i18n-placeholder="customPresetNamePh" /></div>
+                    <div><label data-i18n="pTrigger">p_trigger</label><input type="text" id="f_ptrig" placeholder="" /></div>
+                    <div><label data-i18n="wSlot">slot_omission</label><input type="number" id="f_ws" step="0.001" /></div>
+                    <div><label data-i18n="wSpec">specificity_reduction</label><input type="number" id="f_wsp" step="0.001" /></div>
+                    <div><label data-i18n="wRef">referential_ambiguity</label><input type="number" id="f_wr" step="0.001" /></div>
+                  </div>
+                  <div class="row-actions row-actions--tight">
+                    <button type="button" class="primary" id="btnSaveCustomPreset" data-i18n="saveCustomPreset">Save</button>
+                    <button type="button" class="secondary" id="btnCancelCustomEdit" data-i18n="cancel">Cancel</button>
+                  </div>
+                </div>
+                <div class="row-actions row-actions--tight hidden" id="fallibleDeleteRow">
+                  <button type="button" class="secondary" id="btnDeleteCustomPreset" data-i18n="deleteCustomPreset">Delete preset</button>
+                </div>
+                <p class="hint" id="presetHint"></p>
+                <p class="form-error" id="fallibleErr" role="alert"></p>
+              </div>
+              <div class="card">
+                <h2 data-i18n="cardApi">API</h2>
+                <div class="form-grid form-grid--tight">
+                  <div><label data-i18n="apiKey">API Key</label><input type="password" id="f_apikey" autocomplete="off" /></div>
+                  <div><label data-i18n="baseUrl">Base URL</label><input type="text" id="f_baseurl" /></div>
+                </div>
+                <div class="form-grid form-grid--tight form-grid--models-3">
+                  <div><label data-i18n="model">Interviewer model</label><input type="text" id="f_model" /></div>
+                  <div><label data-i18n="judgeModel">Judge model</label><input type="text" id="f_judge" /></div>
+                  <div><label data-i18n="userModel">User model</label><input type="text" id="f_user" /></div>
+                </div>
+                <div class="row-actions row-actions--tight action-bar">
+                  <button type="button" class="secondary" id="btnTestApi" data-i18n="testApi">Test API</button>
+                  <span class="muted test-api-result" id="testApiResult"></span>
+                </div>
+              </div>
+              <div class="card card--stretch">
+                <h2 class="h2-aux" data-i18n="runSectionTitle">Run &amp; status</h2>
+                <div class="row-actions action-bar action-bar--run">
+                  <button type="button" class="primary" id="btnStartRun" data-i18n="startRun">Start run</button>
+                  <button type="button" class="secondary" id="btnStopRun" data-i18n="stopRun" disabled>Stop</button>
+                </div>
+                <p class="hint job-line"><span data-i18n="jobId">Job</span>: <code id="runJobId">—</code> · <span data-i18n="status">Status</span>: <span class="status-badge" id="runJobStatus">—</span></p>
+              </div>
+            </div>
+
+            <div class="run-col run-col--log">
+              <div class="card card--log">
+                <h2 class="h2-aux" data-i18n="logSectionTitle">Job log</h2>
+                <div class="log-box log-box--fill" id="runLogs"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-metrics">
+          <p class="hint panel-lead" data-i18n="preVsQa"></p>
+          <div class="card card--panel">
+            <div class="panel-toolbar">
+              <button type="button" class="secondary" id="btnLoadMetrics" data-i18n="loadLatest">Load latest</button>
+              <select id="selMetrics" class="select-flex"></select>
+            </div>
+            <div id="metricsBody" class="panel-body scroll-y"></div>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-conv">
+          <p class="hint panel-lead" data-i18n="metricsHint"></p>
+          <div class="card card--panel">
+            <div class="panel-toolbar">
+              <button type="button" class="secondary" id="btnLoadConv" data-i18n="loadLatest">Load latest</button>
+              <select id="selConvFile" class="select-flex"></select>
+              <select id="selTask" class="select-flex"></select>
+            </div>
+            <div id="convBody" class="panel-body scroll-y"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="modal" id="modalSettings" aria-hidden="true">
+    <div class="modal-inner">
+      <h2 data-i18n="settings">Settings</h2>
+      <div class="form-grid">
+        <div>
+          <label data-i18n="appearance">Appearance</label>
+          <select id="set_appearance">
+            <option value="system" data-i18n="appearanceSystem">System</option>
+            <option value="light" data-i18n="appearanceLight">Light</option>
+            <option value="dark" data-i18n="appearanceDark">Dark</option>
+          </select>
+        </div>
+        <div>
+          <label data-i18n="language">Language</label>
+          <select id="set_lang">
+            <option value="en">English</option>
+            <option value="zh">中文</option>
+          </select>
+        </div>
+      </div>
+      <div class="row-actions">
+        <button type="button" class="primary" id="btnSaveSettings" data-i18n="save">Save</button>
+        <button type="button" class="secondary" id="btnCloseSettings" data-i18n="close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/i18n.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
