@@ -7,9 +7,10 @@ __pycache__/
 *$py.class
 *.so
 .Python
-.venv/
-venv/
-env/
+# 仅忽略仓库根目录下的虚拟环境目录，避免误伤 ReqElicitGym/env 等源码包
+/venv/
+/.venv/
+/env/
 
 # 环境变量与本地配置
 .env
