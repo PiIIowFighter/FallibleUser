@@ -25,6 +25,7 @@ FallibleUser：在 FallibleUser 根目录下自包含运行 ReqElicitGym + 消�
 模式 --mode（与 TrueSim2 的 batch 子集一致）:
   test  : 仅第 1 条任务
   top3  : 前 3 条
+  top5  : 前 5 条
   top10 : 前 10 条
   sample: 随机 min(sample_n, N) 条，默认 sample_n=20
   full  : 全部任务
@@ -174,9 +175,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tree-path", type=str, default=None, help="需求树 JSON 路径")
     parser.add_argument(
         "--mode",
-        choices=["top3", "top10", "sample", "full", "test"],
+        choices=["top3", "top5", "top10", "sample", "full", "test"],
         default="test",
-        help="任务子集：test=第1条, top3=前3, top10=前10, sample=随机, full=全部（同 TrueSim2 语义）",
+        help="任务子集：test=第1条, top3=前3, top5=前5, top10=前10, sample=随机, full=全部（同 TrueSim2 语义）",
     )
     parser.add_argument("--sample-n", type=int, default=None, help="sample 模式抽样数，默认 20")
     parser.add_argument(
@@ -407,6 +408,9 @@ def main() -> None:
     elif mode == "top3":
         selected_tasks = all_tasks[:3]
         print(f"测试模式: top3, 从 {total_tasks_in_file} 条任务中取前 3 条")
+    elif mode == "top5":
+        selected_tasks = all_tasks[:5]
+        print(f"测试模式: top5, 从 {total_tasks_in_file} 条任务中取前 5 条")
     elif mode == "top10":
         selected_tasks = all_tasks[:10]
         print(f"测试模式: top10, 从 {total_tasks_in_file} 条任务中取前 10 条")
