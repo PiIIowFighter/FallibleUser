@@ -1,0 +1,27 @@
+{
+  "id": "task_1__turn_1",
+  "task_id": "task_1",
+  "task_name": "Neighborhood Data Comparison Dashboard",
+  "turn": 1,
+  "interviewer": "What specific neighborhood attributes do you want users to compare (e.g., housing prices/rent, crime/safety, school quality, walkability/transit, demographics, amenities, air/noise, commute times), and where will that data come from (your dataset, public APIs, or user-entered data)?",
+  "original_answer": "I'm looking to compare demographics, economic stats, and crime data. I think public APIs would be the best source to keep that information accurate and up to date.",
+  "conversation_history": "No previous conversation.",
+  "rewrites": {
+    "slot_omission": {
+      "rewritten_answer": "I'm looking to compare demographics and crime data—there are probably other details too, but nothing else comes to mind right now. I think public APIs would be the best source to keep that information accurate and up to date.",
+      "applied_error_type": "slot_omission",
+      "raw_response": "{\n  \"rewritten_answer\": \"I'm looking to compare demographics and crime data—there are probably other details too, but nothing else comes to mind right now. I think public APIs would be the best source to keep that information accurate and up to date.\",\n  \"applied_error_type\": \"slot_omission\",\n  \"rewrite_diagnostics\": {\n    \"targeted_requirement_id\": null,\n    \"targeted_core_slot\": \"neighborhood attributes to compare\",\n    \"omitted_or_generalized_value\": \"economic stats\",\n    \"rewrite_valid\": true,\n    \"reasoning\": \"The rewrite removes one core comparison attribute from the original list while keeping the rest of the response intact, making the requested attributes only partially specified.\"\n  }\n}"
+    },
+    "specificity_reduction": {
+      "rewritten_answer": "I’m looking to compare broader neighborhood information. I think public APIs would be the best source to keep that information accurate and up to date.",
+      "applied_error_type": "specificity_reduction",
+      "raw_response": "{\n  \"rewritten_answer\": \"I’m looking to compare broader neighborhood information. I think public APIs would be the best source to keep that information accurate and up to date.\",\n  \"applied_error_type\": \"specificity_reduction\",\n  \"rewrite_diagnostics\": {\n    \"targeted_requirement_id\": null,\n    \"targeted_core_slot\": \"neighborhood attributes to compare\",\n    \"omitted_or_generalized_value\": \"demographics, economic stats, and crime data\",\n    \"rewrite_valid\": true,\n    \"reasoning\": \"The answer still addresses what to compare and where the data comes from, but it generalizes the specific attribute categories into a broader label, making the exact original categories unrecoverable.\"\n  }\n}"
+    },
+    "referential_ambiguity": {
+      "rewritten_answer": "I'm looking to compare demographics, economic stats, and crime data. I think something like that would be the best source to keep that information accurate and up to date.",
+      "applied_error_type": "referential_ambiguity",
+      "raw_response": "{\n  \"rewritten_answer\": \"I'm looking to compare demographics, economic stats, and crime data. I think something like that would be the best source to keep that information accurate and up to date.\",\n  \"applied_error_type\": \"referential_ambiguity\",\n  \"rewrite_diagnostics\": {\n    \"targeted_requirement_id\": null,\n    \"targeted_core_slot\": \"public APIs\",\n    \"omitted_or_generalized_value\": null,\n    \"rewrite_valid\": true,\n    \"reasoning\": \"Replaced the explicit referent \\\"public APIs\\\" with the vague pointer \\\"something like that\\\" without changing the intended meaning.\"\n  }\n}"
+    }
+  }
+}
+
